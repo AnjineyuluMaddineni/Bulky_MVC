@@ -1,3 +1,6 @@
 ﻿admin_
 UserName = admin@dotnetmastery.com
 Pascode = Admin123*
+
+UserName: admin@bulky.com
+Pascode: Test@123
