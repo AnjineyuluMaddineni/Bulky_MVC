@@ -575,3 +575,14 @@ bg-success {
     .card-body .btn {
         margin-top: auto;
     }
+body {
+    padding-top: 80px;
+}
+
+.navbar.fixed-top {
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    z-index: 1030;
+}
