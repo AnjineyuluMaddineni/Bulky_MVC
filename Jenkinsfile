@@ -3,6 +3,11 @@ pipeline {
 
     options {
         skipDefaultCheckout()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook'
     }
 
     stages {
@@ -48,11 +53,32 @@ pipeline {
                 archiveArtifacts artifacts: 'publish/**/*', fingerprint: true
             }
         }
+
+        stage('Deploy to IIS') {
+            steps {
+                powershell '''
+                    $ErrorActionPreference = "Stop"
+
+                    Import-Module WebAdministration
+
+                    Stop-WebAppPool -Name "BulkyBook"
+
+                    try {
+                        Copy-Item -Path "publish\\*" `
+                            -Destination $env:DEPLOY_PATH `
+                            -Recurse -Force
+                    }
+                    finally {
+                        Start-WebAppPool -Name "BulkyBook"
+                    }
+                '''
+            }
+        }
     }
 
     post {
         success {
-            echo 'BulkyBook build and publish successful!'
+            echo 'BulkyBook build, publish and deployment successful!'
         }
 
         failure {
