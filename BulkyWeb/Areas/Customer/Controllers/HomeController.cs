@@ -21,11 +21,31 @@ namespace BulkyBookWeb.Areas.Customer.Controllers
             _unitOfWork = unitOfWork;
         }
 
-        public IActionResult Index()
+        public IActionResult Index(int page = 1)
         {
-            
-            IEnumerable<Product> productList = _unitOfWork.Product.GetAll(includeProperties: "Category,ProductImages");
-            return View(productList);
+            int pageSize = 4;
+
+            IEnumerable<Product> productList =
+                _unitOfWork.Product.GetAll(
+                    includeProperties: "Category,ProductImages");
+
+            int totalProducts = productList.Count();
+
+            int totalPages = (int)Math.Ceiling(
+                totalProducts / (double)pageSize);
+
+            page = Math.Clamp(page, 1, Math.Max(1, totalPages));
+
+            var products = productList
+                .OrderBy(p => p.Id)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToList();
+
+            ViewBag.CurrentPage = page;
+            ViewBag.TotalPages = totalPages;
+
+            return View(products);
         }
 
         public IActionResult Details(int productId)
