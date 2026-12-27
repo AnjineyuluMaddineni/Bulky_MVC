@@ -6,45 +6,104 @@
         <div class="col-lg-3 col-sm-6">
             <div class="row p-2">
                 <div class="col-12 p-1">
-                    <div class="card border-0 p-3 shadow  border-top border-5 rounded"> 
-                        @if(product.ProductImages!=null && product.ProductImages.Count() > 0) {
-                            <img src="@product.ProductImages.FirstOrDefault().ImageUrl" class="card-img-top rounded" />
+                    <div class="card border-0 p-3 shadow border-top border-5 rounded">
+
+                        @if (product.ProductImages != null && product.ProductImages.Count() > 0)
+                        {
+                            <img src="@product.ProductImages.FirstOrDefault().ImageUrl"
+                                 class="card-img-top rounded" />
                         }
-                        else {
-                            <img src="https://placehold.co/500x600/png" class="card-img-top rounded" />
+                        else
+                        {
+                            <img src="https://placehold.co/500x600/png"
+                                 class="card-img-top rounded" />
                         }
-                        
+
                         <div class="card-body pb-0">
                             <div class="pl-1">
-                                <p class="card-title h5 text-dark opacity-75 text-uppercase text-center">@product.Title</p>
-                                <p class="card-title text-warning text-center">by <b>@product.Author</b></p>
+                                <p class="card-title h5 text-dark opacity-75 text-uppercase text-center">
+                                    @product.Title
+                                </p>
+
+                                <p class="card-title text-warning text-center">
+                                    by <b>@product.Author</b>
+                                </p>
                             </div>
+
                             <div class="pl-1">
                                 <p class="text-dark text-opacity-75 text-center mb-0">
-                                    List Price: 
+                                    List Price:
                                     <span class="text-decoration-line-through">
                                         @product.ListPrice.ToString("c")
                                     </span>
                                 </p>
                             </div>
+
                             <div class="pl-1">
-                                <p class="text-dark text-opacity-75 text-center">As low as: 
+                                <p class="text-dark text-opacity-75 text-center">
+                                    As low as:
                                     <span>
                                         @product.Price100.ToString("c")
                                     </span>
                                 </p>
                             </div>
                         </div>
+
                         <div>
                             <a asp-action="Details"
-                            asp-route-productId="@product.Id"
-                            class="btn btn-primary bg-gradient border-0 form-control">
+                               asp-route-productId="@product.Id"
+                               class="btn btn-primary bg-gradient border-0 form-control">
                                 Details
                             </a>
                         </div>
+
                     </div>
                 </div>
             </div>
         </div>
     }
 </div>
+
+@* Pagination Start *@
+
+@if (ViewBag.TotalPages > 1)
+{
+    <nav aria-label="Product pagination">
+        <ul class="pagination justify-content-center fw-bold">
+
+            <li class="page-item @(ViewBag.CurrentPage == 1 ? "disabled" : "")">
+                <a class="page-link"
+                   asp-action="Index"
+                   asp-route-page="@(ViewBag.CurrentPage - 1)">
+                    Previous
+                </a>
+            </li>
+
+            @for (int i = 1; i <= ViewBag.TotalPages; i++)
+            {
+                <li class="page-item @(i == ViewBag.CurrentPage ? "active" : "")">
+                    <a class="page-link"
+                       asp-action="Index"
+                       asp-route-page="@i">
+                        @i
+                    </a>
+                </li>
+            }
+
+            <li class="page-item @(ViewBag.CurrentPage == ViewBag.TotalPages ? "disabled" : "")">
+                <a class="page-link"
+                   asp-action="Index"
+                   asp-route-page="@(ViewBag.CurrentPage + 1)">
+                    Next
+                </a>
+            </li>
+
+        </ul>
+    </nav>
+
+    <div class="text-center text-muted">
+        Page @ViewBag.CurrentPage of @ViewBag.TotalPages
+    </div>
+}
+
+@* Pagination End *@
