@@ -11,15 +11,23 @@ pipeline {
 
         stage('Checkout') {
             steps {
-                checkout scm
+                script {
+                    def scmVars = checkout scm
+
+                    env.DEPLOY_BRANCH = (scmVars.GIT_BRANCH ?: env.GIT_BRANCH ?: '')
+                        .replaceFirst(/^refs\/remotes\/origin\//, '')
+                        .replaceFirst(/^refs\/heads\//, '')
+                        .replaceFirst(/^origin\//, '')
+
+                    echo "Detected Git Branch: ${env.DEPLOY_BRANCH}"
+                }
             }
         }
 
         stage('Configure Environment') {
             steps {
                 script {
-                    def branch = env.GIT_BRANCH
-                        ?.replaceFirst(/^origin\//, '')
+                    def branch = env.DEPLOY_BRANCH
 
                     switch (branch) {
 
@@ -84,6 +92,8 @@ pipeline {
         stage('Publish') {
             steps {
                 powershell '''
+                    $ErrorActionPreference = "Stop"
+
                     if (Test-Path "publish") {
                         Remove-Item "publish" -Recurse -Force
                     }
@@ -142,48 +152,51 @@ pipeline {
                         throw "Deployment folder does not exist."
                     }
 
-                    Write-Host "Stopping Application Pool..."
+                    try {
+                        Write-Host "Stopping Application Pool..."
 
-                    if ((Get-WebAppPoolState -Name $pool).Value -ne "Stopped") {
-                        Stop-WebAppPool -Name $pool
+                        if ((Get-WebAppPoolState -Name $pool).Value -ne "Stopped") {
+                            Stop-WebAppPool -Name $pool
+                        }
+
+                        Wait-PoolState "Stopped"
+
+                        Start-Sleep -Seconds 5
+
+                        Write-Host "Deploying application files..."
+
+                        robocopy "$env:WORKSPACE\\publish" `
+                            "$env:DEPLOY_PATH" `
+                            /E /R:3 /W:5 `
+                            /XF appsettings.json appsettings.*.json
+
+                        $copyResult = $LASTEXITCODE
+
+                        if ($copyResult -ge 8) {
+                            throw "Robocopy failed: $copyResult"
+                        }
+
+                        $sourceHash = (Get-FileHash "$env:WORKSPACE\\publish\\BulkyBookWeb.dll").Hash
+
+                        $targetHash = (Get-FileHash "$env:DEPLOY_PATH\\BulkyBookWeb.dll").Hash
+
+                        if ($sourceHash -ne $targetHash) {
+                            throw "DLL verification failed."
+                        }
+
+                        Write-Host "DLL verification successful."
                     }
+                    finally {
+                        Write-Host "Starting Application Pool..."
 
-                    Wait-PoolState "Stopped"
+                        if ((Get-WebAppPoolState -Name $pool).Value -ne "Started") {
+                            Start-WebAppPool -Name $pool
+                        }
 
-                    Start-Sleep -Seconds 5
+                        Wait-PoolState "Started"
 
-                    Write-Host "Deploying application files..."
-
-                    robocopy "$env:WORKSPACE\\publish" `
-                        "$env:DEPLOY_PATH" `
-                        /E /R:3 /W:5 `
-                        /XF appsettings.json appsettings.*.json
-
-                    $copyResult = $LASTEXITCODE
-
-                    if ($copyResult -ge 8) {
-                        throw "Robocopy failed: $copyResult"
+                        Write-Host "Application Pool started."
                     }
-
-                    $sourceHash = (Get-FileHash "$env:WORKSPACE\\publish\\BulkyBookWeb.dll").Hash
-
-                    $targetHash = (Get-FileHash "$env:DEPLOY_PATH\\BulkyBookWeb.dll").Hash
-
-                    if ($sourceHash -ne $targetHash) {
-                        throw "DLL verification failed."
-                    }
-
-                    Write-Host "DLL verification successful."
-
-                    Write-Host "Starting Application Pool..."
-
-                    if ((Get-WebAppPoolState -Name $pool).Value -ne "Started") {
-                        Start-WebAppPool -Name $pool
-                    }
-
-                    Wait-PoolState "Started"
-
-                    Write-Host "Application Pool started."
 
                     exit 0
                 '''
