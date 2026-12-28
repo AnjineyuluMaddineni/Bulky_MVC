@@ -2,6 +2,14 @@
 pipeline {
     agent any
 
+    parameters {
+        booleanParam(
+            name: 'TEST_ROLLBACK',
+            defaultValue: false,
+            description: 'Simulate deployment failure in DEV only'
+        )
+    }
+
     options {
         skipDefaultCheckout()
         disableConcurrentBuilds()
@@ -36,6 +44,7 @@ pipeline {
                             env.APP_POOL = 'BulkyBook-DEV'
                             env.DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook-DEV'
                             env.WEBSITE_URL = 'http://localhost:8083'
+                            env.BACKUP_ROOT = 'C:\\DeploymentBackups\\BulkyBook-DEV'
                             break
 
                         case 'stage':
@@ -43,6 +52,7 @@ pipeline {
                             env.APP_POOL = 'BulkyBook-STAGE'
                             env.DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook-STAGE'
                             env.WEBSITE_URL = 'http://localhost:8084'
+                            env.BACKUP_ROOT = 'C:\\DeploymentBackups\\BulkyBook-STAGE'
                             break
 
                         case 'main':
@@ -50,10 +60,15 @@ pipeline {
                             env.APP_POOL = 'BulkyBook'
                             env.DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook'
                             env.WEBSITE_URL = 'http://localhost:8085'
+                            env.BACKUP_ROOT = 'C:\\DeploymentBackups\\BulkyBook-PROD'
                             break
 
                         default:
                             error("Deployment not allowed for branch: ${branch}")
+                    }
+
+                    if (params.TEST_ROLLBACK && env.TARGET_ENV != 'DEV') {
+                        error('Rollback testing is allowed only in DEV.')
                     }
 
                     echo "Git Branch: ${branch}"
@@ -61,6 +76,7 @@ pipeline {
                     echo "Application Pool: ${env.APP_POOL}"
                     echo "Deployment Path: ${env.DEPLOY_PATH}"
                     echo "Website URL: ${env.WEBSITE_URL}"
+                    echo "Backup Path: ${env.BACKUP_ROOT}"
                 }
             }
         }
@@ -125,7 +141,7 @@ pipeline {
             }
         }
 
-        stage('Deploy to IIS') {
+        stage('Deploy to IIS with Rollback') {
             steps {
                 powershell '''
                     $ErrorActionPreference = "Stop"
@@ -133,9 +149,21 @@ pipeline {
                     Import-Module WebAdministration
 
                     $pool = $env:APP_POOL
+                    $deployPath = $env:DEPLOY_PATH
+                    $publishPath = Join-Path $env:WORKSPACE "publish"
+                    $backupRoot = $env:BACKUP_ROOT
+
+                    $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+
+                    $backupPath = Join-Path $backupRoot "Build-$env:BUILD_NUMBER-$timestamp"
+
+                    $backupReady = $false
+                    $deploymentStarted = $false
 
                     function Wait-PoolState($expected) {
+
                         for ($i = 0; $i -lt 30; $i++) {
+
                             if ((Get-WebAppPoolState -Name $pool).Value -eq $expected) {
                                 return
                             }
@@ -146,13 +174,8 @@ pipeline {
                         throw "Application Pool did not reach $expected state."
                     }
 
-                    Write-Host "Deploying to $env:TARGET_ENV"
+                    function Stop-Pool {
 
-                    if (!(Test-Path $env:DEPLOY_PATH)) {
-                        throw "Deployment folder does not exist."
-                    }
-
-                    try {
                         Write-Host "Stopping Application Pool..."
 
                         if ((Get-WebAppPoolState -Name $pool).Value -ne "Stopped") {
@@ -162,31 +185,10 @@ pipeline {
                         Wait-PoolState "Stopped"
 
                         Start-Sleep -Seconds 5
-
-                        Write-Host "Deploying application files..."
-
-                        robocopy "$env:WORKSPACE\\publish" `
-                            "$env:DEPLOY_PATH" `
-                            /E /R:3 /W:5 `
-                            /XF appsettings.json appsettings.*.json
-
-                        $copyResult = $LASTEXITCODE
-
-                        if ($copyResult -ge 8) {
-                            throw "Robocopy failed: $copyResult"
-                        }
-
-                        $sourceHash = (Get-FileHash "$env:WORKSPACE\\publish\\BulkyBookWeb.dll").Hash
-
-                        $targetHash = (Get-FileHash "$env:DEPLOY_PATH\\BulkyBookWeb.dll").Hash
-
-                        if ($sourceHash -ne $targetHash) {
-                            throw "DLL verification failed."
-                        }
-
-                        Write-Host "DLL verification successful."
                     }
-                    finally {
+
+                    function Start-Pool {
+
                         Write-Host "Starting Application Pool..."
 
                         if ((Get-WebAppPoolState -Name $pool).Value -ne "Started") {
@@ -194,52 +196,227 @@ pipeline {
                         }
 
                         Wait-PoolState "Started"
+                    }
 
-                        Write-Host "Application Pool started."
+                    function Copy-Files($source, $destination, $mode) {
+
+                        $arguments = @(
+                            $source
+                            $destination
+                            $mode
+                            "/R:3"
+                            "/W:5"
+                            "/XJ"
+                            "/XF"
+                            "appsettings.json"
+                            "appsettings.*.json"
+                            "/XD"
+                            (Join-Path $source "wwwroot/images/products")
+                            (Join-Path $destination "wwwroot/images/products")
+                        )
+
+                        & robocopy @arguments
+
+                        $result = $LASTEXITCODE
+
+                        if ($result -ge 8) {
+                            throw "Robocopy failed with exit code: $result"
+                        }
+                    }
+
+                    function Test-Website {
+
+                        for ($i = 1; $i -le 10; $i++) {
+
+                            try {
+
+                                $response = Invoke-WebRequest `
+                                    -Uri $env:WEBSITE_URL `
+                                    -UseBasicParsing `
+                                    -TimeoutSec 30
+
+                                if ($response.StatusCode -eq 200) {
+
+                                    Write-Host "Website health check successful."
+
+                                    return
+                                }
+                            }
+                            catch {
+
+                                Write-Host "Health check attempt $i failed."
+                            }
+
+                            Start-Sleep -Seconds 5
+                        }
+
+                        throw "Website health check failed."
+                    }
+
+                    Write-Host "Target Environment: $env:TARGET_ENV"
+                    Write-Host "Deployment Path: $deployPath"
+                    Write-Host "Backup Path: $backupPath"
+
+                    if (!(Test-Path $deployPath -PathType Container)) {
+                        throw "Deployment folder does not exist."
+                    }
+
+                    if (!(Test-Path $backupRoot -PathType Container)) {
+                        throw "Backup root folder does not exist."
+                    }
+
+                    if (!(Test-Path (Join-Path $deployPath "BulkyBookWeb.dll"))) {
+                        throw "Existing application DLL not found."
+                    }
+
+                    if (!(Test-Path (Join-Path $publishPath "BulkyBookWeb.dll"))) {
+                        throw "Published application DLL not found."
+                    }
+
+                    Write-Host "Validating existing website..."
+
+                    Test-Website
+
+                    try {
+
+                        Stop-Pool
+
+                        Write-Host "Creating application backup..."
+
+                        New-Item -ItemType Directory `
+                            -Path $backupPath `
+                            -ErrorAction Stop | Out-Null
+
+                        Copy-Files $deployPath $backupPath "/E"
+
+                        $existingHash = (Get-FileHash `
+                            (Join-Path $deployPath "BulkyBookWeb.dll")).Hash
+
+                        $backupHash = (Get-FileHash `
+                            (Join-Path $backupPath "BulkyBookWeb.dll")).Hash
+
+                        if ($existingHash -ne $backupHash) {
+                            throw "Backup DLL verification failed."
+                        }
+
+                        $backupReady = $true
+
+                        Write-Host "BACKUP SUCCESSFUL."
+                        Write-Host "Backup location: $backupPath"
+
+                        $deploymentStarted = $true
+
+                        Write-Host "Deploying new application..."
+
+                        Copy-Files $publishPath $deployPath "/E"
+
+                        $sourceHash = (Get-FileHash `
+                            (Join-Path $publishPath "BulkyBookWeb.dll")).Hash
+
+                        $targetHash = (Get-FileHash `
+                            (Join-Path $deployPath "BulkyBookWeb.dll")).Hash
+
+                        if ($sourceHash -ne $targetHash) {
+                            throw "Deployment DLL verification failed."
+                        }
+
+                        Write-Host "DLL verification successful."
+
+                        Start-Pool
+
+                        if ($env:TEST_ROLLBACK -eq "true") {
+
+                            if ($env:TARGET_ENV -ne "DEV") {
+                                throw "Rollback testing is allowed only in DEV."
+                            }
+
+                            throw "Intentional DEV failure for rollback testing."
+                        }
+
+                        Write-Host "Validating new deployment..."
+
+                        Test-Website
+
+                        Write-Host "DEPLOYMENT SUCCESSFUL."
+                    }
+                    catch {
+
+                        $deploymentError = $_
+
+                        Write-Host "Deployment failed: $deploymentError"
+
+                        if ($backupReady -and $deploymentStarted) {
+
+                            Write-Host "Starting automatic rollback..."
+
+                            try {
+
+                                Stop-Pool
+
+                                Copy-Files $backupPath $deployPath "/MIR"
+
+                                $restoredHash = (Get-FileHash `
+                                    (Join-Path $deployPath "BulkyBookWeb.dll")).Hash
+
+                                if ($restoredHash -ne $backupHash) {
+                                    throw "Rollback DLL verification failed."
+                                }
+
+                                Write-Host "Rollback DLL verification successful."
+
+                                Start-Pool
+
+                                Test-Website
+
+                                Write-Host "ROLLBACK SUCCESSFUL."
+                            }
+                            catch {
+
+                                throw "ROLLBACK FAILED. Manual recovery required. Backup: $backupPath. Error: $_"
+                            }
+                        }
+                        elseif (!$deploymentStarted) {
+
+                            Start-Pool
+                        }
+
+                        throw "Deployment failed: $deploymentError"
+                    }
+
+                    Write-Host "Applying backup retention policy..."
+
+                    try {
+
+                        Get-ChildItem $backupRoot -Directory |
+                            Where-Object {
+                                $_.Name -match '^Build-[0-9]+-[0-9]{8}-[0-9]{6}$' -and
+                                (Test-Path (Join-Path $_.FullName "BulkyBookWeb.dll"))
+                            } |
+                            Sort-Object CreationTime -Descending |
+                            Select-Object -Skip 5 |
+                            Remove-Item -Recurse -Force
+
+                        Write-Host "Backup retention completed."
+                    }
+                    catch {
+
+                        Write-Warning "Backup cleanup failed: $_"
                     }
 
                     exit 0
                 '''
             }
         }
-
-        stage('Website Health Check') {
-            steps {
-                powershell '''
-                    $ErrorActionPreference = "Stop"
-
-                    for ($i = 1; $i -le 10; $i++) {
-                        try {
-                            $response = Invoke-WebRequest `
-                                -Uri $env:WEBSITE_URL `
-                                -UseBasicParsing `
-                                -TimeoutSec 30
-
-                            if ($response.StatusCode -eq 200) {
-                                Write-Host "$env:TARGET_ENV website is running successfully."
-                                exit 0
-                            }
-                        }
-                        catch {
-                            Write-Host "Health check attempt $i failed."
-                        }
-
-                        Start-Sleep -Seconds 5
-                    }
-
-                    throw "Website health check failed."
-                '''
-            }
-        }
     }
 
     post {
+
         success {
             echo "BulkyBook ${env.TARGET_ENV} deployment successful!"
         }
 
         failure {
-            echo "BulkyBook pipeline failed. Check console output."
+            echo "BulkyBook pipeline failed. Check console output for deployment and rollback status."
         }
 
         aborted {
