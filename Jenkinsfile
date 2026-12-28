@@ -7,17 +7,53 @@ pipeline {
         disableConcurrentBuilds()
     }
 
-    environment {
-        DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook'
-        APP_POOL = 'BulkyBook'
-        WEBSITE_URL = 'http://localhost:8085'
-    }
-
     stages {
 
         stage('Checkout') {
             steps {
                 checkout scm
+            }
+        }
+
+        stage('Configure Environment') {
+            steps {
+                script {
+                    def branch = env.GIT_BRANCH
+                        ?.replaceFirst(/^origin\//, '')
+
+                    switch (branch) {
+
+                        case 'develop':
+                            env.TARGET_ENV = 'DEV'
+                            env.APP_POOL = 'BulkyBook-DEV'
+                            env.DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook-DEV'
+                            env.WEBSITE_URL = 'http://localhost:8083'
+                            break
+
+                        case 'stage':
+                            env.TARGET_ENV = 'STAGE'
+                            env.APP_POOL = 'BulkyBook-STAGE'
+                            env.DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook-STAGE'
+                            env.WEBSITE_URL = 'http://localhost:8084'
+                            break
+
+                        case 'main':
+                            env.TARGET_ENV = 'PROD'
+                            env.APP_POOL = 'BulkyBook'
+                            env.DEPLOY_PATH = 'C:\\inetpub\\wwwroot\\BulkyBook'
+                            env.WEBSITE_URL = 'http://localhost:8085'
+                            break
+
+                        default:
+                            error("Deployment not allowed for branch: ${branch}")
+                    }
+
+                    echo "Git Branch: ${branch}"
+                    echo "Environment: ${env.TARGET_ENV}"
+                    echo "Application Pool: ${env.APP_POOL}"
+                    echo "Deployment Path: ${env.DEPLOY_PATH}"
+                    echo "Website URL: ${env.WEBSITE_URL}"
+                }
             }
         }
 
@@ -47,6 +83,12 @@ pipeline {
 
         stage('Publish') {
             steps {
+                powershell '''
+                    if (Test-Path "publish") {
+                        Remove-Item "publish" -Recurse -Force
+                    }
+                '''
+
                 bat 'dotnet publish BulkyWeb/BulkyBookWeb.csproj -c Release -o publish'
             }
         }
@@ -55,6 +97,21 @@ pipeline {
             steps {
                 archiveArtifacts artifacts: 'publish/**/*',
                                  fingerprint: true
+            }
+        }
+
+        stage('Production Approval') {
+            when {
+                expression {
+                    env.TARGET_ENV == 'PROD'
+                }
+            }
+
+            steps {
+                timeout(time: 30, unit: 'MINUTES') {
+                    input message: 'Approve BulkyBook Production Deployment?',
+                          ok: 'Deploy to Production'
+                }
             }
         }
 
@@ -79,6 +136,12 @@ pipeline {
                         throw "Application Pool did not reach $expected state."
                     }
 
+                    Write-Host "Deploying to $env:TARGET_ENV"
+
+                    if (!(Test-Path $env:DEPLOY_PATH)) {
+                        throw "Deployment folder does not exist."
+                    }
+
                     Write-Host "Stopping Application Pool..."
 
                     if ((Get-WebAppPoolState -Name $pool).Value -ne "Stopped") {
@@ -89,41 +152,38 @@ pipeline {
 
                     Start-Sleep -Seconds 5
 
-                    try {
-                        Write-Host "Deploying application files..."
+                    Write-Host "Deploying application files..."
 
-                        robocopy "$env:WORKSPACE\\publish" `
-                            "$env:DEPLOY_PATH" `
-                            /E /R:3 /W:5 `
-                            /XF appsettings.json appsettings.Production.json
+                    robocopy "$env:WORKSPACE\\publish" `
+                        "$env:DEPLOY_PATH" `
+                        /E /R:3 /W:5 `
+                        /XF appsettings.json appsettings.*.json
 
-                        $copyResult = $LASTEXITCODE
+                    $copyResult = $LASTEXITCODE
 
-                        if ($copyResult -ge 8) {
-                            throw "Robocopy failed: $copyResult"
-                        }
-
-                        $sourceHash = (Get-FileHash "$env:WORKSPACE\\publish\\BulkyBookWeb.dll").Hash
-
-                        $targetHash = (Get-FileHash "$env:DEPLOY_PATH\\BulkyBookWeb.dll").Hash
-
-                        if ($sourceHash -ne $targetHash) {
-                            throw "DLL verification failed."
-                        }
-
-                        Write-Host "DLL verification successful."
+                    if ($copyResult -ge 8) {
+                        throw "Robocopy failed: $copyResult"
                     }
-                    finally {
-                        Write-Host "Starting Application Pool..."
 
-                        if ((Get-WebAppPoolState -Name $pool).Value -ne "Started") {
-                            Start-WebAppPool -Name $pool
-                        }
+                    $sourceHash = (Get-FileHash "$env:WORKSPACE\\publish\\BulkyBookWeb.dll").Hash
 
-                        Wait-PoolState "Started"
+                    $targetHash = (Get-FileHash "$env:DEPLOY_PATH\\BulkyBookWeb.dll").Hash
 
-                        Write-Host "Application Pool started."
+                    if ($sourceHash -ne $targetHash) {
+                        throw "DLL verification failed."
                     }
+
+                    Write-Host "DLL verification successful."
+
+                    Write-Host "Starting Application Pool..."
+
+                    if ((Get-WebAppPoolState -Name $pool).Value -ne "Started") {
+                        Start-WebAppPool -Name $pool
+                    }
+
+                    Wait-PoolState "Started"
+
+                    Write-Host "Application Pool started."
 
                     exit 0
                 '''
@@ -143,7 +203,7 @@ pipeline {
                                 -TimeoutSec 30
 
                             if ($response.StatusCode -eq 200) {
-                                Write-Host "Website is running successfully."
+                                Write-Host "$env:TARGET_ENV website is running successfully."
                                 exit 0
                             }
                         }
@@ -162,11 +222,15 @@ pipeline {
 
     post {
         success {
-            echo 'BulkyBook build, publish and deployment successful!'
+            echo "BulkyBook ${env.TARGET_ENV} deployment successful!"
         }
 
         failure {
-            echo 'BulkyBook pipeline failed!'
+            echo "BulkyBook pipeline failed. Check console output."
+        }
+
+        aborted {
+            echo 'BulkyBook pipeline aborted.'
         }
     }
 }
