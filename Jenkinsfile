@@ -1,4 +1,26 @@
 
+def notifyEmail(String status, String details) {
+    try {
+        emailext(
+            to: 'anjineyulu.maddineni@gmail.com',
+            subject: "BulkyBook ${env.TARGET_ENV ?: 'UNKNOWN'} - ${status} - #${env.BUILD_NUMBER}",
+            body: """Status: ${status}
+Environment: ${env.TARGET_ENV ?: 'Not configured'}
+Branch: ${env.DEPLOY_BRANCH ?: 'Unknown'}
+Build: ${env.BUILD_NUMBER}
+Application: ${env.WEBSITE_URL ?: 'Not configured'}
+Console: ${env.BUILD_URL}console
+
+${details}
+"""
+        )
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+        throw e
+    } catch (Exception e) {
+        echo "Email notification failed: ${e.message}"
+    }
+}
+
 pipeline {
     agent any
 
@@ -134,6 +156,9 @@ pipeline {
             }
 
             steps {
+                script {
+                    notifyEmail('APPROVAL REQUIRED', 'Review the production build and approve in Jenkins. Approval timeout: 30 minutes after the prompt appears.')
+                }
                 timeout(time: 30, unit: 'MINUTES') {
                     input message: 'Approve BulkyBook Production Deployment?',
                           ok: 'Deploy to Production'
@@ -143,8 +168,14 @@ pipeline {
 
         stage('Deploy to IIS with Rollback') {
             steps {
+                script {
+                    env.ROLLBACK_STATUS_FILE = "rollback-status-${env.BUILD_NUMBER}.txt"
+                }
                 powershell '''
                     $ErrorActionPreference = "Stop"
+
+                    $statusPath = Join-Path $env:WORKSPACE $env:ROLLBACK_STATUS_FILE
+                    if (Test-Path $statusPath) { Remove-Item $statusPath -Force }
 
                     Import-Module WebAdministration
 
@@ -348,6 +379,7 @@ pipeline {
                         if ($backupReady -and $deploymentStarted) {
 
                             Write-Host "Starting automatic rollback..."
+                            Set-Content -Path $statusPath -Value "ATTEMPTED" -Encoding ascii
 
                             try {
 
@@ -369,9 +401,11 @@ pipeline {
                                 Test-Website
 
                                 Write-Host "ROLLBACK SUCCESSFUL."
+                                Set-Content -Path $statusPath -Value "SUCCESS" -Encoding ascii
                             }
                             catch {
 
+                                Set-Content -Path $statusPath -Value "FAILED" -Encoding ascii
                                 throw "ROLLBACK FAILED. Manual recovery required. Backup: $backupPath. Error: $_"
                             }
                         }
@@ -413,14 +447,31 @@ pipeline {
 
         success {
             echo "BulkyBook ${env.TARGET_ENV} deployment successful!"
+            script { notifyEmail('SUCCESS', 'Deployment and website health check completed successfully.') }
         }
 
         failure {
             echo "BulkyBook pipeline failed. Check console output for deployment and rollback status."
+            script {
+                def status = 'FAILED'
+                def details = 'Pipeline failed. Review the console output.'
+                if (env.ROLLBACK_STATUS_FILE && fileExists(env.ROLLBACK_STATUS_FILE)) {
+                    def rollback = readFile(env.ROLLBACK_STATUS_FILE).trim()
+                    if (rollback == 'SUCCESS') {
+                        status = 'ROLLBACK SUCCESSFUL'
+                        details = 'Deployment failed. Previous application restored and health check passed. Build remains failed.'
+                    } else if (rollback in ['FAILED', 'ATTEMPTED']) {
+                        status = 'MANUAL RECOVERY REQUIRED'
+                        details = 'Rollback failed or could not be confirmed. Review console and backup before recovery.'
+                    }
+                }
+                notifyEmail(status, details)
+            }
         }
 
         aborted {
             echo 'BulkyBook pipeline aborted.'
+            script { notifyEmail('ABORTED', 'Pipeline aborted or approval timed out. Check console and application state.') }
         }
     }
 }
