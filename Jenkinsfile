@@ -109,6 +109,15 @@ pipeline {
             }
         }
 
+        stage('SonarQube Begin') {
+            when { expression { env.TARGET_ENV == 'DEV' } }
+            steps {
+                withSonarQubeEnv('SonarQube') {
+                    bat 'dotnet sonarscanner begin /k:"BulkyBook" /d:sonar.host.url="%SONAR_HOST_URL%" /d:sonar.token="%SONAR_AUTH_TOKEN%"'
+                }
+            }
+        }
+
         stage('Restore') {
             steps {
                 bat 'dotnet restore Bulky.sln'
@@ -117,13 +126,36 @@ pipeline {
 
         stage('Build') {
             steps {
-                bat 'dotnet build Bulky.sln -c Release --no-restore'
+                bat 'dotnet build Bulky.sln -c Release --no-restore --no-incremental'
             }
         }
 
         stage('Test') {
             steps {
                 bat 'dotnet test Bulky.sln -c Release --no-build'
+            }
+        }
+
+        stage('SonarQube End') {
+            when { expression { env.TARGET_ENV == 'DEV' } }
+            steps {
+                withSonarQubeEnv('SonarQube') {
+                    bat 'dotnet sonarscanner end /d:sonar.token="%SONAR_AUTH_TOKEN%"'
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            when { expression { env.TARGET_ENV == 'DEV' } }
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    script {
+                        def gate = waitForQualityGate()
+                        if (gate.status != 'OK') {
+                            error("SonarQube Quality Gate failed: ${gate.status}")
+                        }
+                    }
+                }
             }
         }
 
